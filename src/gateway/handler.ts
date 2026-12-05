@@ -3027,7 +3027,14 @@ async function handleVirtualModelRequest(
           if (shouldForceEventStreamHeaders(source, isStreaming)) {
             forceEventStreamHeaders(reply);
           }
-          return relayUpstreamResponse(reply, upstreamResponse, clientAbortSignal);
+          return relayUpstreamResponse(
+            reply,
+            guardStreamTerminalError(upstreamResponse, {
+              adapterKey: source.adapterKey,
+              signal: clientAbortSignal
+            }),
+            clientAbortSignal
+          );
         }
         return relayConvertedStreamFromUpstreamResponse(
           reply,

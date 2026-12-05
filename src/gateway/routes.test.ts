@@ -13494,6 +13494,66 @@ export function createGatewayPlugin() {
     }
   });
 
+  it('reports a truncated Anthropic-native virtual-model passthrough as a terminal error event', async () => {
+    const fetchMock = vi.fn(async () =>
+      createTruncatedSseResponse(
+        [
+          'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_native_cut","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":0}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"live"}}\n\n'
+        ],
+        new Error('terminated')
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock as typeof fetch);
+
+    const provider = createProviderConfig('anthropic-main', 'anthropic_messages', [
+      'claude-sonnet-4-5-20250929'
+    ]);
+    provider.baseurl = 'https://api.anthropic.com';
+
+    const app = Fastify({ logger: false });
+    const config = createConfig([provider], undefined, [
+      createFixedAliasProfile(
+        'alias-main',
+        'claude-sonnet-4-5-20250929',
+        'anthropic-main/claude-sonnet-4-5-20250929'
+      )
+    ]);
+    registerGatewayRoutes(app, config, createGatewayRuntime());
+    await app.ready();
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/messages',
+        headers: {
+          'content-type': 'application/json',
+          'anthropic-version': '2023-06-01'
+        },
+        payload: {
+          model: 'claude-sonnet-4-5-20250929',
+          max_tokens: 128,
+          stream: true,
+          messages: [{ role: 'user', content: 'hello' }]
+        }
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('text/event-stream');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(response.body).toContain('"type":"message_start"');
+      expect(response.body.match(/^event: error$/gm)).toHaveLength(1);
+      expect(response.body).toContain('"type":"api_error"');
+      expect(response.body).toContain('Upstream stream failed before the response completed.');
+      expect(response.body).not.toContain('event: message_stop');
+      expect(response.body.indexOf('event: error')).toBeGreaterThan(
+        response.body.indexOf('event: message_start')
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
   it('still converts an OpenAI-chat upstream for a virtual model on the Anthropic route', async () => {
     const fetchMock = vi.fn(async () => {
       return createSseResponse([
